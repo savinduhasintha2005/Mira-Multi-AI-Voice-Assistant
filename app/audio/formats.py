@@ -1,0 +1,13 @@
+SAMPLE_RATE = 16_000
+BYTES_PER_SAMPLE = 2
+CHANNELS = 1
+
+BYTES_PER_MS = SAMPLE_RATE * BYTES_PER_SAMPLE // 1000   # 32
+
+FRAME_MS = 20                                           # VAD works in 20 ms frames
+FRAME_BYTES = FRAME_MS * BYTES_PER_MS                   # 640
+
+MIN_CHUNK_MS = 20
+MAX_CHUNK_MS = 100
+MIN_CHUNK_BYTES = MIN_CHUNK_MS * BYTES_PER_MS           # 640
+MAX_CHUNK_BYTES = MAX_CHUNK_MS * BYTES_PER_MS           # 3200
