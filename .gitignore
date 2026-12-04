@@ -1,2 +1,36 @@
-.venv
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Environment variables
 .env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+# Do not ignore docker-compose.yml
+
+# Database
+*.db
+*.sqlite3
+
+# Alembic
+# Do not ignore migrations/
