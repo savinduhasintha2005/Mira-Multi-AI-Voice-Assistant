@@ -16,3 +16,5 @@ class Settings(BaseSettings):
     START_TIMEOUT_SECONDS: int = 10     # session.start must arrive within this
     IDLE_TIMEOUT_SECONDS: int = 30      # no audio for this long -> close
     VAD_AGGRESSIVENESS: int = 2         # 0 (lenient) .. 3 (strict)
+
+settings = Settings()
