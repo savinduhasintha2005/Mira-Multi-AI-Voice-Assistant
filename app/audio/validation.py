@@ -77,8 +77,24 @@ class RateGuard:
 
     def allow(self, duration_ms: int) -> bool:
         now = time.monotonic()
+
         if self._t0 is None:
             self._t0 = now
+
         self._received_ms += duration_ms
-        allowed_ms = (now - self._t0) * 1000 * self.max_ratio + self.burst_ms
-        return self._received_ms <= allowed_ms
+
+        elapsed_ms = (now - self._t0) * 1000
+        allowed_ms = elapsed_ms * self.max_ratio + self.burst_ms
+
+        result = self._received_ms <= allowed_ms
+
+        print(
+            f"[RateGuard DEBUG] "
+            f"duration={duration_ms}ms | "
+            f"received={self._received_ms}ms | "
+            f"elapsed={elapsed_ms:.2f}ms | "
+            f"allowed={allowed_ms:.2f}ms | "
+            f"result={result}"
+        )
+
+        return result

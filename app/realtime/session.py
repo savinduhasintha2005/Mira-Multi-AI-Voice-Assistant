@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from app.audio.formats import MAX_CHUNK_MS, MIN_CHUNK_MS
 from app.audio.validation import FrameError, RateGuard, SequenceTracker, parse_frame
 from app.audio.vad import VadEvent, VadSegmenter
-from app.core.config import Settings
+from app.core.config import settings
 from app.realtime.backpressure import SENTINEL, BackpressureQueue
 from app.realtime.protocol import (
     PROTOCOL_VERSION,
@@ -172,7 +172,7 @@ class Session:
             "my_voice": msg.my_voice,
             "audio": msg.audio.model_dump(),
         }
-        self.segmenter = VadSegmenter(aggressiveness=Settings.VAD_AGGRESSIVENESS)
+        self.segmenter = VadSegmenter(aggressiveness=settings.VAD_AGGRESSIVENESS)
         self.resume_token = secrets.token_urlsafe(24)
         now = time.monotonic()
         self.started_at = now
@@ -189,7 +189,7 @@ class Session:
                     "chunk_ms_min": MIN_CHUNK_MS,
                     "chunk_ms_max": MAX_CHUNK_MS,
                     "frame_header_bytes": 12,
-                    "max_session_seconds": Settings.MAX_SESSION_SECONDS,
+                    "max_session_seconds": settings.MAX_SESSION_SECONDS,
                     "max_realtime_ratio": self.rate.max_ratio,
                 },
             )
@@ -279,12 +279,12 @@ class Session:
             await asyncio.sleep(1)
             now = time.monotonic()
 
-            if self.state == "connected" and now - self.connected_at > Settings.START_TIMEOUT_SECONDS:
+            if self.state == "connected" and now - self.connected_at > settings.START_TIMEOUT_SECONDS:
                 self.fail("start_timeout", "session.start was not received in time", close_code=1008)
             elif self.state == "streaming":
-                if now - self.started_at > Settings.MAX_SESSION_SECONDS:
+                if now - self.started_at > settings.MAX_SESSION_SECONDS:
                     self.fail("session_too_long", "Maximum session length reached", close_code=1008)
-                elif now - self.last_audio_at > Settings.IDLE_TIMEOUT_SECONDS:
+                elif now - self.last_audio_at > settings.IDLE_TIMEOUT_SECONDS:
                     self.fail("idle_timeout", "No audio received for too long", close_code=1000)
                 elif now - last_touch >= 20:
                     last_touch = now
