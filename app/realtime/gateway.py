@@ -11,6 +11,7 @@ from app.db.models import Conversation, User
 from app.db.session import SessionLocal
 from app.realtime.session import Session
 from app.realtime.store import RedisSessionStore
+from app.services.history_writer import history_writer
 
 log = logging.getLogger("realtime.gateway")
 router = APIRouter()
@@ -49,6 +50,7 @@ async def realtime(ws: WebSocket, conversation_id: uuid.UUID, token: str):
         default_source=source_lang,
         default_target=target_lang,
         store=_store,
+        history=history_writer,          # Day 3: utterances are saved asynchronously
     )
     active_sessions.add(session)
     try:
