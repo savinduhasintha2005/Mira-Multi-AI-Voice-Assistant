@@ -1,5 +1,7 @@
 from dataclasses import dataclass
+
 import webrtcvad
+
 from app.audio.formats import BYTES_PER_MS, FRAME_BYTES, FRAME_MS, SAMPLE_RATE
 from app.audio.ring_buffer import RingBuffer
 
