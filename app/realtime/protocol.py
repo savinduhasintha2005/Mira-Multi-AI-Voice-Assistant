@@ -17,8 +17,10 @@ class SessionStart(BaseModel):
     source_lang: str | None = Field(default=None, min_length=2, max_length=10)
     target_lang: str | None = Field(default=None, min_length=2, max_length=10)
     my_voice: bool = False
+    tts: bool = True                     # Day 3: false = text only (the user muted playback)
+    detect_language: bool = False        # Day 3: best-effort spoken-language detection
     audio: AudioFormat = Field(default_factory=AudioFormat)
-    resume_token: str | None = None      # used on reconnect (wired up on Day 4)
+    resume_token: str | None = None
 
 
 class SessionEnd(BaseModel):
@@ -31,10 +33,8 @@ _adapter = TypeAdapter(ClientMessage)
 
 
 def parse_client_message(raw: str) -> SessionStart | SessionEnd:
-    """Raises pydantic.ValidationError for bad JSON or an invalid message."""
     return _adapter.validate_json(raw)
 
 
 def make_event(type_: str, **payload) -> dict:
-    """Every server event carries `type` and `version`."""
     return {"type": type_, "version": PROTOCOL_VERSION, **payload}
