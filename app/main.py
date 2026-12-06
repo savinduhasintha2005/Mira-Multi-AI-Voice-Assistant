@@ -13,18 +13,30 @@ from app.db.session import engine
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     setup_logging()
+    realtime = settings.APP_MODE in ("realtime", "all")
+    if realtime:
+        from app.providers.registry import validate_provider_config
+        from app.services.history_writer import history_writer
+
+        validate_provider_config()          # fail fast if PROVIDER=azure but keys are missing
+        history_writer.start()
     yield
-    if settings.APP_MODE in ("realtime", "all"):
+    if realtime:
+        from app.providers.http import close_client
         from app.realtime.gateway import drain_sessions
-        await drain_sessions()               # graceful drain on shutdown
+        from app.services.history_writer import history_writer
+
+        await drain_sessions()              # tell clients to reconnect
+        await history_writer.stop()         # flush queued transcript lines to Postgres
+        await close_client()
     await engine.dispose()
     await redis_client.aclose()
 
 
 def create_app() -> FastAPI:
-    app = FastAPI(title="Voice Translator", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="Voice Translator", version="0.3.0", lifespan=lifespan)
 
-    app.include_router(health.router)                          # both modes
+    app.include_router(health.router)
 
     if settings.APP_MODE in ("api", "all"):
         app.include_router(api_router, prefix="/v1")
