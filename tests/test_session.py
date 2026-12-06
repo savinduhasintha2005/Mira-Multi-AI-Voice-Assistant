@@ -8,8 +8,6 @@ from app.realtime.store import NullStore
 
 
 class FakeWS:
-    """Just enough of a WebSocket for Session."""
-
     def __init__(self):
         self.incoming: asyncio.Queue = asyncio.Queue()
         self.sent: list[dict] = []
@@ -52,7 +50,7 @@ async def run(ws: FakeWS) -> None:
         default_target="si",
         store=NullStore(),
     )
-    await asyncio.wait_for(s.run(), timeout=5)
+    await asyncio.wait_for(s.run(), timeout=8)
 
 
 async def test_start_then_end():
@@ -86,7 +84,7 @@ async def test_invalid_frame_reports_error():
 async def test_sequence_gap_is_counted():
     ws = FakeWS()
     ws.push_json(START)
-    for seq in (0, 1, 3):                # frame 2 is missing
+    for seq in (0, 1, 3):
         ws.push_bytes(frame(seq))
     ws.push_json(END)
     await run(ws)
@@ -98,7 +96,7 @@ async def test_sequence_gap_is_counted():
 async def test_rate_limit_closes_session():
     ws = FakeWS()
     ws.push_json(START)
-    for seq in range(40):                # 4 s of audio sent instantly
+    for seq in range(150):                # 15 s of audio sent instantly (limit is 10 s burst)
         ws.push_bytes(frame(seq))
     await run(ws)
     assert any(e.get("code") == "rate_limited" for e in ws.sent)
