@@ -10,6 +10,8 @@ from app.audio.formats import MAX_CHUNK_MS, MIN_CHUNK_MS
 from app.audio.validation import FrameError, RateGuard, SequenceTracker, parse_frame
 from app.audio.vad import VadEvent, VadSegmenter
 from app.core.config import settings
+from app.pipeline.orchestrator import Pipeline
+from app.providers.registry import get_providers
 from app.realtime.backpressure import SENTINEL, BackpressureQueue
 from app.realtime.protocol import (
     PROTOCOL_VERSION,
@@ -17,12 +19,24 @@ from app.realtime.protocol import (
     make_event,
     parse_client_message,
 )
+from app.services.history_writer import NullHistory
 
 log = logging.getLogger("realtime.session")
 
 
 class Session:
-    def __init__(self, ws, *, user_id, conversation_id, default_source, default_target, store):
+    def __init__(
+        self,
+        ws,
+        *,
+        user_id,
+        conversation_id,
+        default_source,
+        default_target,
+        store,
+        history=None,
+        providers=None,
+    ):
         self.ws = ws
         self.id = uuid.uuid4().hex
         self.user_id = user_id
@@ -30,6 +44,8 @@ class Session:
         self.default_source = default_source
         self.default_target = default_target
         self.store = store
+        self.history = history or NullHistory()
+        self._providers = providers
 
         self.state = "connected"          # connected -> streaming -> ending
         self.connected_at = time.monotonic()
@@ -41,17 +57,19 @@ class Session:
         self.seq = SequenceTracker()
         self.rate = RateGuard()
         self.segmenter: VadSegmenter | None = None
+        self.pipeline: Pipeline | None = None
         self.options: dict = {}
         self.resume_token = ""
 
         self.stats = {
             "frames_received": 0,
-            "frames_dropped": 0,     # gaps in sequence numbers
+            "frames_dropped": 0,
             "invalid_frames": 0,
             "out_of_order": 0,
             "audio_ms": 0,
         }
         self._failing = False
+        self._closed = False
         self.close_code = 1000
 
     # ------------------------------------------------------------------ run
@@ -63,16 +81,20 @@ class Session:
         ]
         sender = asyncio.create_task(self._sender(), name="sender")
         try:
-            await sender                      # the sender finishing = session over
+            await sender
         finally:
+            self._closed = True
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            if self.pipeline:
+                await self.pipeline.abort()
+            if self.state != "connected":
+                self.history.end_conversation(self.conversation_id)
             await self.store.delete(self.id)
             log.info("session %s closed (code %s) stats=%s", self.id, self.close_code, self.snapshot())
 
     async def _guard(self, coro) -> None:
-        """If any task crashes, fail the whole session cleanly instead of hanging."""
         try:
             await coro
         except asyncio.CancelledError:
@@ -90,24 +112,36 @@ class Session:
         }
 
     def emit(self, event: dict) -> None:
-        """Queue a droppable event. Disconnect clients that can't keep up."""
         if not self.out_q.offer(event) and self.out_q.overloaded:
             self.fail("slow_client", "Client is not reading events fast enough", close_code=1008)
 
     def emit_critical(self, event: dict) -> None:
         self.out_q.put_force(event)
 
+    async def send_event(self, event: dict, *, droppable: bool = False) -> None:
+        """Used by the pipeline. Droppable events (partials, debug) may be skipped under load.
+        Everything else WAITS for room, so transcript lines and audio are never silently lost."""
+        if droppable:
+            self.emit(event)
+            return
+        while self.out_q.qsize() >= self.out_q.maxsize and not (self._failing or self._closed):
+            await asyncio.sleep(0.02)
+        if not self._closed:
+            self.emit_critical(event)
+
     def error(self, code: str, message: str, retry: bool = False) -> None:
         self.emit_critical(make_event("error", code=code, message=message, retry=retry))
 
     def fail(self, code: str, message: str, *, retry: bool = False, close_code: int = 1011) -> None:
-        """Send an error, then close the connection once queued events are flushed."""
         if self._failing:
             return
         self._failing = True
         self.close_code = close_code
         self.error(code, message, retry)
         self.out_q.put_force(SENTINEL)
+
+    def _pipeline_fail(self, code: str, message: str, retry: bool) -> None:
+        self.fail(code, message, retry=retry)
 
     # --------------------------------------------------------------- sender
     async def _sender(self) -> None:
@@ -122,7 +156,7 @@ class Session:
                     else:
                         await self.ws.send_json(item)
                 except Exception:
-                    break                     # client is gone
+                    break
         finally:
             try:
                 await self.ws.close(code=self.close_code)
@@ -141,7 +175,7 @@ class Session:
                 elif msg.get("bytes") is not None:
                     self._on_audio(msg["bytes"])
         finally:
-            self.audio_q.put_force(SENTINEL)  # tell the processor to finish
+            self.audio_q.put_force(SENTINEL)
 
     async def _on_text(self, raw: str) -> None:
         try:
@@ -158,7 +192,7 @@ class Session:
 
         if isinstance(msg, SessionStart):
             await self._on_start(msg)
-        else:                                  # session.end
+        else:
             self.state = "ending"
 
     async def _on_start(self, msg: SessionStart) -> None:
@@ -170,8 +204,32 @@ class Session:
             "source_lang": msg.source_lang or self.default_source,
             "target_lang": msg.target_lang or self.default_target,
             "my_voice": msg.my_voice,
+            "tts": msg.tts,
+            "detect_language": msg.detect_language,
             "audio": msg.audio.model_dump(),
         }
+
+        # Start the pipeline BEFORE announcing readiness: "ready" must mean "usable".
+        self.pipeline = Pipeline(
+            options=self.options,
+            providers=self._providers or get_providers(),
+            send=self.send_event,
+            fail=self._pipeline_fail,
+            history=self.history,
+            conversation_id=self.conversation_id,
+            flush_ms=settings.STT_SILENCE_FLUSH_MS,
+            timeout=settings.PROVIDER_TIMEOUT_SECONDS,
+            drain_seconds=settings.PIPELINE_DRAIN_SECONDS,
+            tts_chunk_bytes=settings.TTS_CHUNK_BYTES,
+        )
+        try:
+            await self.pipeline.start()
+        except Exception:
+            log.exception("could not start pipeline")
+            self.pipeline = None
+            self.fail("provider_unavailable", "Speech service is unavailable", retry=True)
+            return
+
         self.segmenter = VadSegmenter(aggressiveness=settings.VAD_AGGRESSIVENESS)
         self.resume_token = secrets.token_urlsafe(24)
         now = time.monotonic()
@@ -236,7 +294,7 @@ class Session:
     def _bad_frame(self, code: str, message: str) -> None:
         self.stats["invalid_frames"] += 1
         n = self.stats["invalid_frames"]
-        if n <= 5:                             # don't flood the client with errors
+        if n <= 5:
             self.error(code, message)
         if n > 50:
             self.fail("too_many_invalid_frames", "Too many malformed frames", close_code=1008)
@@ -248,17 +306,29 @@ class Session:
             frame = await self.audio_q.get()
             if frame is SENTINEL:
                 break
-            for ev in self.segmenter.process(frame.pcm, frame.ts_ms):
+            events = self.segmenter.process(frame.pcm, frame.ts_ms)
+            forward = self.segmenter.take_forward()
+            for ev in events:
                 self._emit_vad(ev)
+            await self.pipeline.on_audio(forward, events)
+
             now = time.monotonic()
             if now - last_stats >= 3:
                 last_stats = now
                 self.emit(make_event("debug.stats", **self.snapshot()))
 
-        if self.segmenter:
-            for ev in self.segmenter.flush():
+        # Input is over (client ended or disconnected): finalise the last segment, then drain.
+        if self.segmenter and self.pipeline:
+            events = self.segmenter.flush()
+            for ev in events:
                 self._emit_vad(ev)
-        self.emit_critical(make_event("session.ended", session_id=self.id, stats=self.snapshot()))
+            await self.pipeline.on_audio(b"", events)
+            await self.pipeline.finish()
+
+        stats = self.snapshot()
+        if self.pipeline:
+            stats["pipeline"] = self.pipeline.summary()
+        self.emit_critical(make_event("session.ended", session_id=self.id, stats=stats))
         self.out_q.put_force(SENTINEL)
 
     def _emit_vad(self, ev: VadEvent) -> None:
